@@ -1,0 +1,394 @@
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from datetime import datetime, timedelta
+import threading
+import time
+import json
+from binance_p2p_scanner import BinanceP2PScanner
+from data_manager import DataManager
+
+# Initialize session state
+if 'scanner' not in st.session_state:
+    st.session_state.scanner = BinanceP2PScanner()
+    st.session_state.data_manager = DataManager()
+    st.session_state.scanning_active = False
+    st.session_state.followed_offers = []
+    st.session_state.last_scan_time = None
+
+def start_background_scanning():
+    """Start background scanning in a separate thread"""
+    def scan_loop():
+        while st.session_state.scanning_active:
+            try:
+                # Scan for buy and sell offers
+                buy_offers = st.session_state.scanner.get_p2p_offers('BUY')
+                sell_offers = st.session_state.scanner.get_p2p_offers('SELL')
+                
+                # Calculate spreads and find best offers
+                best_spread = st.session_state.scanner.calculate_best_spread(buy_offers, sell_offers)
+                
+                if best_spread:
+                    # Store data
+                    st.session_state.data_manager.add_spread_data(best_spread)
+                    st.session_state.last_scan_time = datetime.now()
+                
+                # Update followed offers status
+                update_followed_offers_status(buy_offers + sell_offers)
+                
+            except Exception as e:
+                st.error(f"Error during scanning: {str(e)}")
+            
+            time.sleep(20)  # Wait 20 seconds before next scan
+    
+    if not st.session_state.scanning_active:
+        st.session_state.scanning_active = True
+        thread = threading.Thread(target=scan_loop, daemon=True)
+        thread.start()
+
+def update_followed_offers_status(current_offers):
+    """Update the status of followed offers"""
+    current_offer_ids = {offer['adv']['advNo'] for offer in current_offers}
+    
+    for followed_offer in st.session_state.followed_offers:
+        if followed_offer['id'] in current_offer_ids:
+            followed_offer['status'] = 'Active'
+            followed_offer['last_seen'] = datetime.now()
+        else:
+            followed_offer['status'] = 'Inactive'
+
+def add_to_followed(offer_data):
+    """Add an offer to the followed list"""
+    offer_id = offer_data['adv']['advNo']
+    
+    # Check if already following
+    if not any(f['id'] == offer_id for f in st.session_state.followed_offers):
+        followed_offer = {
+            'id': offer_id,
+            'trader': offer_data['advertiser']['nickName'],
+            'type': offer_data['adv']['tradeType'],
+            'price': float(offer_data['adv']['price']),
+            'amount': offer_data['adv']['surplusAmount'],
+            'status': 'Active',
+            'added_time': datetime.now(),
+            'last_seen': datetime.now(),
+            'link': f"https://p2p.binance.com/trade/{offer_data['adv']['tradeType'].lower()}/{offer_data['adv']['asset']}?fiat={offer_data['adv']['fiatUnit']}&payment={','.join([p['identifier'] for p in offer_data['adv']['tradeMethods']])}"
+        }
+        st.session_state.followed_offers.append(followed_offer)
+        st.success(f"Added offer {offer_id} to followed list!")
+
+# Page configuration
+st.set_page_config(
+    page_title="Binance P2P USDT/PEN Monitor",
+    page_icon="💰",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# Main title
+st.title("💰 Binance P2P USDT/PEN Spread Monitor")
+
+# Sidebar controls
+with st.sidebar:
+    st.header("🔧 Controls")
+    
+    if st.button("▶️ Start Monitoring" if not st.session_state.scanning_active else "⏸️ Stop Monitoring"):
+        if not st.session_state.scanning_active:
+            start_background_scanning()
+            st.success("Monitoring started!")
+        else:
+            st.session_state.scanning_active = False
+            st.info("Monitoring stopped!")
+    
+    # Status indicators
+    st.header("📊 Status")
+    if st.session_state.scanning_active:
+        st.success("🟢 Monitoring Active")
+    else:
+        st.error("🔴 Monitoring Inactive")
+    
+    if st.session_state.last_scan_time:
+        st.info(f"Last scan: {st.session_state.last_scan_time.strftime('%H:%M:%S')}")
+    
+    # Manual scan button
+    if st.button("🔄 Manual Scan"):
+        with st.spinner("Scanning..."):
+            try:
+                buy_offers = st.session_state.scanner.get_p2p_offers('BUY')
+                sell_offers = st.session_state.scanner.get_p2p_offers('SELL')
+                best_spread = st.session_state.scanner.calculate_best_spread(buy_offers, sell_offers)
+                
+                if best_spread:
+                    st.session_state.data_manager.add_spread_data(best_spread)
+                    st.session_state.last_scan_time = datetime.now()
+                    update_followed_offers_status(buy_offers + sell_offers)
+                    st.success("Manual scan completed!")
+                else:
+                    st.warning("No spreads found")
+            except Exception as e:
+                st.error(f"Manual scan failed: {str(e)}")
+
+# Main content tabs
+tab1, tab2, tab3, tab4 = st.tabs(["📈 Current Best Offers", "📊 Spread Analytics", "👀 Followed Offers", "🔍 Market Overview"])
+
+with tab1:
+    st.header("🎯 Current Best Spreads")
+    
+    # Get latest spread data
+    latest_spreads = st.session_state.data_manager.get_latest_spreads(limit=10)
+    
+    if latest_spreads:
+        # Convert to DataFrame for display
+        df_spreads = pd.DataFrame(latest_spreads)
+        
+        # Format the data for display
+        display_data = []
+        for _, row in df_spreads.iterrows():
+            spread_data = row['spread_data']
+            display_data.append({
+                'Time': row['timestamp'].strftime('%H:%M:%S'),
+                'Buy Price': f"S/ {spread_data['buy_offer']['price']:.4f}",
+                'Sell Price': f"S/ {spread_data['sell_offer']['price']:.4f}",
+                'Spread %': f"{spread_data['spread_percentage']:.3f}%",
+                'Buy Trader': spread_data['buy_offer']['trader'],
+                'Sell Trader': spread_data['sell_offer']['trader'],
+                'Buy Amount': spread_data['buy_offer']['amount'],
+                'Sell Amount': spread_data['sell_offer']['amount']
+            })
+        
+        df_display = pd.DataFrame(display_data)
+        
+        # Display with styling
+        st.dataframe(
+            df_display,
+            use_container_width=True,
+            hide_index=True
+        )
+        
+        # Action buttons for latest offers
+        if len(latest_spreads) > 0:
+            latest = latest_spreads[0]
+            col1, col2, col3, col4 = st.columns(4)
+            
+            with col1:
+                if st.button("🔗 View Buy Offer", key="view_buy"):
+                    st.write(f"[Open Buy Offer]({latest['spread_data']['buy_offer']['link']})")
+            
+            with col2:
+                if st.button("🔗 View Sell Offer", key="view_sell"):
+                    st.write(f"[Open Sell Offer]({latest['spread_data']['sell_offer']['link']})")
+            
+            with col3:
+                if st.button("👀 Follow Buy Offer", key="follow_buy"):
+                    # This would need the original offer data structure
+                    st.info("Follow feature requires full offer data")
+            
+            with col4:
+                if st.button("👀 Follow Sell Offer", key="follow_sell"):
+                    # This would need the original offer data structure
+                    st.info("Follow feature requires full offer data")
+    else:
+        st.info("No spread data available. Start monitoring to see results!")
+
+with tab2:
+    st.header("📊 Spread Analytics")
+    
+    # Time range selector
+    time_range = st.selectbox(
+        "Select time range:",
+        ["Last Hour", "Last 6 Hours", "Last 24 Hours", "Last Week"]
+    )
+    
+    # Calculate time delta
+    time_deltas = {
+        "Last Hour": timedelta(hours=1),
+        "Last 6 Hours": timedelta(hours=6),
+        "Last 24 Hours": timedelta(days=1),
+        "Last Week": timedelta(weeks=1)
+    }
+    
+    since_time = datetime.now() - time_deltas[time_range]
+    spread_data = st.session_state.data_manager.get_spreads_since(since_time)
+    
+    if spread_data:
+        df_analytics = pd.DataFrame(spread_data)
+        
+        # Extract spread percentages and timestamps
+        df_analytics['spread_pct'] = df_analytics['spread_data'].apply(lambda x: x['spread_percentage'])
+        df_analytics['hour'] = df_analytics['timestamp'].dt.hour
+        
+        # Create hourly aggregation
+        hourly_stats = df_analytics.groupby('hour')['spread_pct'].agg(['mean', 'max', 'min', 'count']).reset_index()
+        
+        # Spread over time chart
+        fig_timeline = px.line(
+            df_analytics,
+            x='timestamp',
+            y='spread_pct',
+            title='Spread Percentage Over Time',
+            labels={'spread_pct': 'Spread %', 'timestamp': 'Time'}
+        )
+        fig_timeline.update_layout(height=400)
+        st.plotly_chart(fig_timeline, use_container_width=True)
+        
+        # Hourly statistics
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            fig_hourly = px.bar(
+                hourly_stats,
+                x='hour',
+                y='mean',
+                title='Average Spread by Hour',
+                labels={'mean': 'Average Spread %', 'hour': 'Hour of Day'}
+            )
+            fig_hourly.update_layout(height=400)
+            st.plotly_chart(fig_hourly, use_container_width=True)
+        
+        with col2:
+            # Summary statistics
+            st.subheader("📊 Summary Statistics")
+            avg_spread = df_analytics['spread_pct'].mean()
+            max_spread = df_analytics['spread_pct'].max()
+            min_spread = df_analytics['spread_pct'].min()
+            total_scans = len(df_analytics)
+            
+            st.metric("Average Spread", f"{avg_spread:.3f}%")
+            st.metric("Maximum Spread", f"{max_spread:.3f}%")
+            st.metric("Minimum Spread", f"{min_spread:.3f}%")
+            st.metric("Total Scans", total_scans)
+    else:
+        st.info("No data available for the selected time range.")
+
+with tab3:
+    st.header("👀 Followed Offers")
+    
+    if st.session_state.followed_offers:
+        # Convert followed offers to DataFrame
+        followed_df = pd.DataFrame(st.session_state.followed_offers)
+        
+        # Format for display
+        followed_display = followed_df.copy()
+        followed_display['Price'] = followed_display['price'].apply(lambda x: f"S/ {x:.4f}")
+        followed_display['Added'] = followed_display['added_time'].dt.strftime('%Y-%m-%d %H:%M')
+        followed_display['Last Seen'] = followed_display['last_seen'].dt.strftime('%Y-%m-%d %H:%M')
+        
+        # Display columns
+        display_cols = ['id', 'trader', 'type', 'Price', 'amount', 'status', 'Added', 'Last Seen']
+        st.dataframe(
+            followed_display[display_cols],
+            use_container_width=True,
+            hide_index=True
+        )
+        
+        # Status summary
+        col1, col2, col3 = st.columns(3)
+        active_count = sum(1 for offer in st.session_state.followed_offers if offer['status'] == 'Active')
+        inactive_count = len(st.session_state.followed_offers) - active_count
+        
+        with col1:
+            st.metric("Total Followed", len(st.session_state.followed_offers))
+        with col2:
+            st.metric("Active", active_count, delta=None, delta_color="normal")
+        with col3:
+            st.metric("Inactive", inactive_count, delta=None, delta_color="inverse")
+        
+        # Remove offers section
+        st.subheader("🗑️ Manage Followed Offers")
+        if st.session_state.followed_offers:
+            offer_to_remove = st.selectbox(
+                "Select offer to remove:",
+                options=range(len(st.session_state.followed_offers)),
+                format_func=lambda x: f"{st.session_state.followed_offers[x]['id']} - {st.session_state.followed_offers[x]['trader']}"
+            )
+            
+            col1, col2 = st.columns([1, 4])
+            with col1:
+                if st.button("🗑️ Remove"):
+                    removed_offer = st.session_state.followed_offers.pop(offer_to_remove)
+                    st.success(f"Removed offer {removed_offer['id']}")
+                    st.rerun()
+            
+            with col2:
+                if st.button("🗑️ Clear All"):
+                    st.session_state.followed_offers.clear()
+                    st.success("Cleared all followed offers")
+                    st.rerun()
+    else:
+        st.info("No offers being followed. Add offers from the 'Current Best Offers' tab.")
+
+with tab4:
+    st.header("🔍 Market Overview")
+    
+    # Real-time market scan
+    if st.button("🔄 Refresh Market Data"):
+        with st.spinner("Fetching current market data..."):
+            try:
+                buy_offers = st.session_state.scanner.get_p2p_offers('BUY', rows=20)
+                sell_offers = st.session_state.scanner.get_p2p_offers('SELL', rows=20)
+                
+                if buy_offers and sell_offers:
+                    # Process buy offers
+                    buy_data = []
+                    for offer in buy_offers:
+                        buy_data.append({
+                            'ID': offer['adv']['advNo'],
+                            'Trader': offer['advertiser']['nickName'],
+                            'Price': float(offer['adv']['price']),
+                            'Amount': offer['adv']['surplusAmount'],
+                            'Min': offer['adv']['minSingleTransAmount'],
+                            'Max': offer['adv']['dynamicMaxSingleTransAmount'],
+                            'Completion': f"{offer['advertiser']['monthOrderCount']}",
+                            'Rate': f"{float(offer['advertiser']['monthFinishRate']) * 100:.1f}%"
+                        })
+                    
+                    # Process sell offers
+                    sell_data = []
+                    for offer in sell_offers:
+                        sell_data.append({
+                            'ID': offer['adv']['advNo'],
+                            'Trader': offer['advertiser']['nickName'],
+                            'Price': float(offer['adv']['price']),
+                            'Amount': offer['adv']['surplusAmount'],
+                            'Min': offer['adv']['minSingleTransAmount'],
+                            'Max': offer['adv']['dynamicMaxSingleTransAmount'],
+                            'Completion': f"{offer['advertiser']['monthOrderCount']}",
+                            'Rate': f"{float(offer['advertiser']['monthFinishRate']) * 100:.1f}%"
+                        })
+                    
+                    col1, col2 = st.columns(2)
+                    
+                    with col1:
+                        st.subheader("💰 Buy Offers (Highest Prices)")
+                        buy_df = pd.DataFrame(buy_data)
+                        buy_df = buy_df.sort_values('Price', ascending=False)
+                        st.dataframe(buy_df.head(10), use_container_width=True, hide_index=True)
+                    
+                    with col2:
+                        st.subheader("💸 Sell Offers (Lowest Prices)")
+                        sell_df = pd.DataFrame(sell_data)
+                        sell_df = sell_df.sort_values('Price', ascending=True)
+                        st.dataframe(sell_df.head(10), use_container_width=True, hide_index=True)
+                    
+                    # Market statistics
+                    st.subheader("📊 Market Statistics")
+                    col1, col2, col3, col4 = st.columns(4)
+                    
+                    with col1:
+                        st.metric("Highest Buy Price", f"S/ {max(buy_data, key=lambda x: x['Price'])['Price']:.4f}")
+                    with col2:
+                        st.metric("Lowest Sell Price", f"S/ {min(sell_data, key=lambda x: x['Price'])['Price']:.4f}")
+                    with col3:
+                        best_spread = ((min(sell_data, key=lambda x: x['Price'])['Price'] - max(buy_data, key=lambda x: x['Price'])['Price']) / max(buy_data, key=lambda x: x['Price'])['Price']) * 100
+                        st.metric("Current Best Spread", f"{best_spread:.3f}%")
+                    with col4:
+                        st.metric("Total Offers", f"{len(buy_offers) + len(sell_offers)}")
+                
+            except Exception as e:
+                st.error(f"Failed to fetch market data: {str(e)}")
+
+# Auto-refresh option
+if st.session_state.scanning_active:
+    time.sleep(5)  # Small delay to prevent too frequent updates
+    st.rerun()
