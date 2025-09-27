@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import List, Dict, Optional
 
 class BinanceP2PScanner:
-    """Scanner for Binance P2P market to find USDT/PEN offers and calculate spreads"""
+    """Scanner for Binance P2P market to find crypto/fiat offers and calculate spreads"""
     
     def __init__(self):
         self.base_url = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
@@ -15,20 +15,22 @@ class BinanceP2PScanner:
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         }
     
-    def get_p2p_offers(self, trade_type: str = 'BUY', rows: int = 10) -> List[Dict]:
+    def get_p2p_offers(self, trade_type: str = 'BUY', rows: int = 10, asset: str = 'USDT', fiat: str = 'PEN') -> List[Dict]:
         """
         Fetch P2P offers from Binance
         
         Args:
             trade_type: 'BUY' or 'SELL'
             rows: Number of offers to fetch (max 20)
+            asset: Cryptocurrency asset (e.g., 'USDT', 'BTC', 'ETH')
+            fiat: Fiat currency (e.g., 'PEN', 'USD', 'EUR')
         
         Returns:
             List of offer dictionaries
         """
         payload = {
-            "asset": "USDT",
-            "fiat": "PEN",
+            "asset": asset,
+            "fiat": fiat,
             "merchantCheck": False,
             "page": 1,
             "payTypes": [],
@@ -64,7 +66,7 @@ class BinanceP2PScanner:
             print(f"Unexpected error: {str(e)}")
             return []
     
-    def calculate_best_spread(self, buy_offers: List[Dict], sell_offers: List[Dict]) -> Optional[Dict]:
+    def calculate_best_spread(self, buy_offers: List[Dict], sell_offers: List[Dict], asset: str = 'USDT', fiat: str = 'PEN') -> Optional[Dict]:
         """
         Calculate the best spread between buy and sell offers
         
@@ -99,6 +101,9 @@ class BinanceP2PScanner:
             
             return {
                 'timestamp': datetime.now(),
+                'pair': f"{asset}/{fiat}",
+                'asset': asset,
+                'fiat': fiat,
                 'buy_offer': {
                     'id': best_buy_offer['adv']['advNo'],
                     'trader': best_buy_offer['advertiser']['nickName'],
@@ -175,6 +180,13 @@ class BinanceP2PScanner:
         # This would require a different API endpoint for offer details
         # For now, we'll return None as the main search provides sufficient data
         return None
+    
+    def get_supported_pairs(self) -> Dict[str, List[str]]:
+        """Get supported cryptocurrency and fiat currency pairs"""
+        return {
+            'assets': ['USDT', 'BTC', 'ETH', 'BNB', 'BUSD'],
+            'fiats': ['PEN', 'USD', 'EUR', 'ARS', 'BRL', 'COP', 'MXN', 'VES']
+        }
     
     def filter_offers_by_criteria(self, offers: List[Dict], 
                                 min_amount: Optional[float] = None, 

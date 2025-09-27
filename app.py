@@ -19,6 +19,8 @@ if 'scanner' not in st.session_state:
     st.session_state.alert_threshold_min = 0.5  # Minimum spread % to trigger alert
     st.session_state.alert_threshold_max = 5.0  # Maximum spread % to trigger alert
     st.session_state.alert_history = []  # Store alert history
+    st.session_state.selected_asset = 'USDT'  # Selected cryptocurrency
+    st.session_state.selected_fiat = 'PEN'  # Selected fiat currency
 
 def check_alert_thresholds(spread_data):
     """Check if spread data triggers any alerts"""
@@ -44,18 +46,24 @@ def check_alert_thresholds(spread_data):
         if len(st.session_state.alert_history) > 50:
             st.session_state.alert_history = st.session_state.alert_history[:50]
         
-        # Show notification
-        st.success(f"🚨 SPREAD ALERT! {spread_percentage:.3f}% spread detected - Buy: S/{spread_data['buy_offer']['price']:.4f}, Sell: S/{spread_data['sell_offer']['price']:.4f}")
+        # Show notification with currency pair info
+        pair = spread_data.get('pair', 'USDT/PEN')
+        fiat_symbol = spread_data.get('fiat', 'PEN')
+        st.success(f"🚨 SPREAD ALERT! {spread_percentage:.3f}% spread detected in {pair} - Buy: {fiat_symbol} {spread_data['buy_offer']['price']:.4f}, Sell: {fiat_symbol} {spread_data['sell_offer']['price']:.4f}")
 
 def perform_scan():
     """Perform a single scan and update data"""
     try:
+        # Get selected currency pair
+        asset = st.session_state.selected_asset
+        fiat = st.session_state.selected_fiat
+        
         # Scan for buy and sell offers
-        buy_offers = st.session_state.scanner.get_p2p_offers('BUY')
-        sell_offers = st.session_state.scanner.get_p2p_offers('SELL')
+        buy_offers = st.session_state.scanner.get_p2p_offers('BUY', asset=asset, fiat=fiat)
+        sell_offers = st.session_state.scanner.get_p2p_offers('SELL', asset=asset, fiat=fiat)
         
         # Calculate spreads and find best offers
-        best_spread = st.session_state.scanner.calculate_best_spread(buy_offers, sell_offers)
+        best_spread = st.session_state.scanner.calculate_best_spread(buy_offers, sell_offers, asset=asset, fiat=fiat)
         
         if best_spread:
             # Store data
@@ -106,18 +114,47 @@ def add_to_followed(offer_data):
 
 # Page configuration
 st.set_page_config(
-    page_title="Binance P2P USDT/PEN Monitor",
+    page_title="Binance P2P Multi-Pair Monitor",
     page_icon="💰",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
-# Main title
-st.title("💰 Binance P2P USDT/PEN Spread Monitor")
+# Main title with current pair
+current_pair = f"{st.session_state.selected_asset}/{st.session_state.selected_fiat}"
+st.title(f"💰 Binance P2P Monitor - {current_pair}")
 
 # Sidebar controls
 with st.sidebar:
     st.header("🔧 Controls")
+    
+    # Currency Pair Selection
+    st.subheader("💱 Currency Pair")
+    
+    # Get supported pairs
+    supported_pairs = st.session_state.scanner.get_supported_pairs()
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        st.session_state.selected_asset = st.selectbox(
+            "Crypto:",
+            supported_pairs['assets'],
+            index=supported_pairs['assets'].index(st.session_state.selected_asset),
+            help="Select cryptocurrency to monitor"
+        )
+    
+    with col2:
+        st.session_state.selected_fiat = st.selectbox(
+            "Fiat:",
+            supported_pairs['fiats'],
+            index=supported_pairs['fiats'].index(st.session_state.selected_fiat),
+            help="Select fiat currency to monitor"
+        )
+    
+    # Show current pair selection
+    st.info(f"🎯 Current pair: {st.session_state.selected_asset}/{st.session_state.selected_fiat}")
+    
+    st.divider()
     
     # Auto-scanning controls
     monitoring_interval = st.selectbox(
@@ -219,7 +256,8 @@ with st.sidebar:
 tab1, tab2, tab3, tab4 = st.tabs(["📈 Current Best Offers", "📊 Spread Analytics", "👀 Followed Offers", "🔍 Market Overview"])
 
 with tab1:
-    st.header("🎯 Current Best Spreads")
+    current_pair = f"{st.session_state.selected_asset}/{st.session_state.selected_fiat}"
+    st.header(f"🎯 Current Best Spreads - {current_pair}")
     
     # Get latest spread data
     latest_spreads = st.session_state.data_manager.get_latest_spreads(limit=10)
@@ -232,10 +270,15 @@ with tab1:
         display_data = []
         for _, row in df_spreads.iterrows():
             spread_data = row['spread_data']
+            # Get currency symbol for display
+            fiat_symbol = spread_data.get('fiat', 'PEN')
+            pair_info = spread_data.get('pair', 'USDT/PEN')
+            
             display_data.append({
                 'Time': pd.to_datetime(row['timestamp']).strftime('%H:%M:%S'),
-                'Buy Price': f"S/ {spread_data['buy_offer']['price']:.4f}",
-                'Sell Price': f"S/ {spread_data['sell_offer']['price']:.4f}",
+                'Pair': pair_info,
+                'Buy Price': f"{fiat_symbol} {spread_data['buy_offer']['price']:.4f}",
+                'Sell Price': f"{fiat_symbol} {spread_data['sell_offer']['price']:.4f}",
                 'Spread %': f"{spread_data['spread_percentage']:.3f}%",
                 'Buy Trader': spread_data['buy_offer']['trader'],
                 'Sell Trader': spread_data['sell_offer']['trader'],
@@ -274,7 +317,8 @@ with tab1:
         st.info("No spread data available. Start monitoring to see results!")
 
 with tab2:
-    st.header("📊 Spread Analytics")
+    current_pair = f"{st.session_state.selected_asset}/{st.session_state.selected_fiat}"
+    st.header(f"📊 Spread Analytics - {current_pair}")
     
     # Time range selector
     time_range = st.selectbox(
@@ -625,14 +669,19 @@ with tab3:
         st.info("No offers being followed. Add offers from the 'Current Best Offers' tab.")
 
 with tab4:
-    st.header("🔍 Market Overview")
+    current_pair = f"{st.session_state.selected_asset}/{st.session_state.selected_fiat}"
+    st.header(f"🔍 Market Overview - {current_pair}")
     
     # Real-time market scan
     if st.button("🔄 Refresh Market Data"):
-        with st.spinner("Fetching current market data..."):
+        with st.spinner(f"Fetching current market data for {current_pair}..."):
             try:
-                buy_offers = st.session_state.scanner.get_p2p_offers('BUY', rows=20)
-                sell_offers = st.session_state.scanner.get_p2p_offers('SELL', rows=20)
+                # Use selected currency pair
+                asset = st.session_state.selected_asset
+                fiat = st.session_state.selected_fiat
+                
+                buy_offers = st.session_state.scanner.get_p2p_offers('BUY', rows=20, asset=asset, fiat=fiat)
+                sell_offers = st.session_state.scanner.get_p2p_offers('SELL', rows=20, asset=asset, fiat=fiat)
                 
                 if buy_offers and sell_offers:
                     # Process buy offers
