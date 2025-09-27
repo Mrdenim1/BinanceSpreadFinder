@@ -271,8 +271,192 @@ with tab2:
             st.metric("Maximum Spread", f"{max_spread:.3f}%")
             st.metric("Minimum Spread", f"{min_spread:.3f}%")
             st.metric("Total Scans", total_scans)
+        
+        # Data Export Section
+        st.subheader("📥 Export Historical Data")
+        export_col1, export_col2, export_col3 = st.columns([2, 2, 2])
+        
+        with export_col1:
+            export_hours = st.selectbox(
+                "Export data from last:",
+                [1, 6, 12, 24, 48, 72, 168],  # 1h to 1 week
+                index=3,  # Default to 24 hours
+                format_func=lambda x: f"{x} hours" if x < 24 else f"{x//24} days"
+            )
+        
+        with export_col2:
+            if st.button("📊 Export Range", key="export_range"):
+                try:
+                    with st.spinner("Preparing export..."):
+                        since_time = datetime.now() - timedelta(hours=export_hours)
+                        data_to_export = st.session_state.data_manager.get_spreads_since(since_time)
+                        
+                        if data_to_export:
+                            # Generate CSV in memory
+                            flattened_data = []
+                            for record in data_to_export:
+                                spread_data = record['spread_data']
+                                flat_record = {
+                                    'timestamp': record['timestamp'],
+                                    'buy_trader': spread_data['buy_offer']['trader'],
+                                    'buy_price': spread_data['buy_offer']['price'],
+                                    'buy_amount': spread_data['buy_offer']['amount'],
+                                    'buy_completion_rate': spread_data['buy_offer']['completion_rate'],
+                                    'sell_trader': spread_data['sell_offer']['trader'],
+                                    'sell_price': spread_data['sell_offer']['price'],
+                                    'sell_amount': spread_data['sell_offer']['amount'],
+                                    'sell_completion_rate': spread_data['sell_offer']['completion_rate'],
+                                    'spread_amount': spread_data['spread_amount'],
+                                    'spread_percentage': spread_data['spread_percentage']
+                                }
+                                flattened_data.append(flat_record)
+                            
+                            df_export = pd.DataFrame(flattened_data)
+                            csv_data = df_export.to_csv(index=False).encode('utf-8')
+                            
+                            # Store in session state to persist across reruns
+                            st.session_state.csv_export_data = csv_data
+                            st.session_state.csv_export_filename = f"binance_p2p_spreads_{export_hours}h_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+                            st.session_state.csv_export_records = len(data_to_export)
+                            
+                            st.success(f"✅ Export ready! {len(data_to_export)} records prepared")
+                        else:
+                            st.warning("No data to export for the selected time range")
+                        
+                except Exception as e:
+                    st.error(f"Export failed: {str(e)}")
+        
+        with export_col3:
+            if st.button("📊 Export All Data", key="export_all"):
+                try:
+                    with st.spinner("Preparing full export..."):
+                        all_data = st.session_state.data_manager.spread_history
+                        
+                        if all_data:
+                            # Generate CSV in memory
+                            flattened_data = []
+                            for record in all_data:
+                                spread_data = record['spread_data']
+                                flat_record = {
+                                    'timestamp': record['timestamp'],
+                                    'buy_trader': spread_data['buy_offer']['trader'],
+                                    'buy_price': spread_data['buy_offer']['price'],
+                                    'buy_amount': spread_data['buy_offer']['amount'],
+                                    'buy_completion_rate': spread_data['buy_offer']['completion_rate'],
+                                    'sell_trader': spread_data['sell_offer']['trader'],
+                                    'sell_price': spread_data['sell_offer']['price'],
+                                    'sell_amount': spread_data['sell_offer']['amount'],
+                                    'sell_completion_rate': spread_data['sell_offer']['completion_rate'],
+                                    'spread_amount': spread_data['spread_amount'],
+                                    'spread_percentage': spread_data['spread_percentage']
+                                }
+                                flattened_data.append(flat_record)
+                            
+                            df_export = pd.DataFrame(flattened_data)
+                            csv_data = df_export.to_csv(index=False).encode('utf-8')
+                            
+                            # Store in session state to persist across reruns
+                            st.session_state.csv_export_data = csv_data
+                            st.session_state.csv_export_filename = f"binance_p2p_spreads_all_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+                            st.session_state.csv_export_records = len(all_data)
+                            
+                            st.success(f"✅ Full export ready! {len(all_data)} total records prepared")
+                        else:
+                            st.info("No historical data available to export")
+                        
+                except Exception as e:
+                    st.error(f"Export failed: {str(e)}")
+        
+        # Download button - persists across reruns if data is available
+        if 'csv_export_data' in st.session_state and st.session_state.csv_export_data:
+            col1, col2, col3 = st.columns([2, 3, 1])
+            with col2:
+                st.download_button(
+                    label=f"📥 Download CSV ({st.session_state.csv_export_records} records)",
+                    data=st.session_state.csv_export_data,
+                    file_name=st.session_state.csv_export_filename,
+                    mime="text/csv",
+                    key="download_csv_persistent"
+                )
+            with col3:
+                if st.button("🗑️ Clear", key="clear_export"):
+                    # Clear export data
+                    if 'csv_export_data' in st.session_state:
+                        del st.session_state.csv_export_data
+                    if 'csv_export_filename' in st.session_state:
+                        del st.session_state.csv_export_filename
+                    if 'csv_export_records' in st.session_state:
+                        del st.session_state.csv_export_records
+                    st.rerun()
     else:
         st.info("No data available for the selected time range.")
+        
+        # Export options always available
+        st.subheader("📥 Export Options")
+        export_col1, export_col2 = st.columns(2)
+        
+        with export_col1:
+            if st.button("📊 Export All Historical Data", key="export_all_fallback"):
+                try:
+                    total_records = len(st.session_state.data_manager.spread_history)
+                    if total_records > 0:
+                        with st.spinner("Preparing full export..."):
+                            all_data = st.session_state.data_manager.spread_history
+                            
+                            # Generate CSV in memory
+                            flattened_data = []
+                            for record in all_data:
+                                spread_data = record['spread_data']
+                                flat_record = {
+                                    'timestamp': record['timestamp'],
+                                    'buy_trader': spread_data['buy_offer']['trader'],
+                                    'buy_price': spread_data['buy_offer']['price'],
+                                    'buy_amount': spread_data['buy_offer']['amount'],
+                                    'buy_completion_rate': spread_data['buy_offer']['completion_rate'],
+                                    'sell_trader': spread_data['sell_offer']['trader'],
+                                    'sell_price': spread_data['sell_offer']['price'],
+                                    'sell_amount': spread_data['sell_offer']['amount'],
+                                    'sell_completion_rate': spread_data['sell_offer']['completion_rate'],
+                                    'spread_amount': spread_data['spread_amount'],
+                                    'spread_percentage': spread_data['spread_percentage']
+                                }
+                                flattened_data.append(flat_record)
+                            
+                            df_export = pd.DataFrame(flattened_data)
+                            csv_data = df_export.to_csv(index=False).encode('utf-8')
+                            
+                            # Store in session state
+                            st.session_state.csv_export_data = csv_data
+                            st.session_state.csv_export_filename = f"binance_p2p_spreads_all_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+                            st.session_state.csv_export_records = total_records
+                            
+                            st.success(f"✅ Full export ready! {total_records} total records prepared")
+                    else:
+                        st.info("No historical data available to export")
+                except Exception as e:
+                    st.error(f"Export failed: {str(e)}")
+        
+        # Download button for this case too  
+        if 'csv_export_data' in st.session_state and st.session_state.csv_export_data:
+            download_col, clear_col = st.columns([3, 1])
+            with download_col:
+                st.download_button(
+                    label=f"📥 Download CSV ({st.session_state.csv_export_records} records)",
+                    data=st.session_state.csv_export_data,
+                    file_name=st.session_state.csv_export_filename,
+                    mime="text/csv",
+                    key="download_csv_fallback"
+                )
+            with clear_col:
+                if st.button("🗑️ Clear", key="clear_export_fallback"):
+                    # Clear export data
+                    if 'csv_export_data' in st.session_state:
+                        del st.session_state.csv_export_data
+                    if 'csv_export_filename' in st.session_state:
+                        del st.session_state.csv_export_filename
+                    if 'csv_export_records' in st.session_state:
+                        del st.session_state.csv_export_records
+                    st.rerun()
 
 with tab3:
     st.header("👀 Followed Offers")
@@ -401,7 +585,9 @@ with tab4:
             except Exception as e:
                 st.error(f"Failed to fetch market data: {str(e)}")
 
-# Auto-refresh for monitoring mode
-if st.session_state.scanning_active:
+# Auto-refresh for monitoring mode (pause during CSV export)
+if st.session_state.scanning_active and 'csv_export_data' not in st.session_state:
     time.sleep(2)  # Brief delay to prevent too rapid refreshing
     st.rerun()
+elif st.session_state.scanning_active and 'csv_export_data' in st.session_state:
+    st.info("⏸️ Auto-refresh paused - CSV export ready for download")
