@@ -15,6 +15,37 @@ if 'scanner' not in st.session_state:
     st.session_state.scanning_active = False
     st.session_state.followed_offers = []
     st.session_state.last_scan_time = None
+    st.session_state.alerts_enabled = False
+    st.session_state.alert_threshold_min = 0.5  # Minimum spread % to trigger alert
+    st.session_state.alert_threshold_max = 5.0  # Maximum spread % to trigger alert
+    st.session_state.alert_history = []  # Store alert history
+
+def check_alert_thresholds(spread_data):
+    """Check if spread data triggers any alerts"""
+    if not st.session_state.alerts_enabled:
+        return
+    
+    spread_percentage = spread_data['spread_percentage']
+    
+    # Check if spread is within alert range
+    if (st.session_state.alert_threshold_min <= spread_percentage <= st.session_state.alert_threshold_max):
+        alert = {
+            'timestamp': datetime.now(),
+            'spread_percentage': spread_percentage,
+            'buy_price': spread_data['buy_offer']['price'],
+            'sell_price': spread_data['sell_offer']['price'],
+            'buy_trader': spread_data['buy_offer']['trader'],
+            'sell_trader': spread_data['sell_offer']['trader'],
+            'type': 'spread_alert'
+        }
+        
+        # Add to alert history (keep last 50 alerts)
+        st.session_state.alert_history.insert(0, alert)
+        if len(st.session_state.alert_history) > 50:
+            st.session_state.alert_history = st.session_state.alert_history[:50]
+        
+        # Show notification
+        st.success(f"🚨 SPREAD ALERT! {spread_percentage:.3f}% spread detected - Buy: S/{spread_data['buy_offer']['price']:.4f}, Sell: S/{spread_data['sell_offer']['price']:.4f}")
 
 def perform_scan():
     """Perform a single scan and update data"""
@@ -30,6 +61,9 @@ def perform_scan():
             # Store data
             st.session_state.data_manager.add_spread_data(best_spread)
             st.session_state.last_scan_time = datetime.now()
+            
+            # Check for alerts
+            check_alert_thresholds(best_spread)
         
         # Update followed offers status
         update_followed_offers_status(buy_offers + sell_offers)
@@ -135,6 +169,42 @@ with st.sidebar:
     total_records = len(st.session_state.data_manager.spread_history)
     if total_records > 0:
         st.metric("Total Spreads Recorded", total_records)
+    
+    # Alert Configuration
+    st.header("🚨 Alert Settings")
+    st.session_state.alerts_enabled = st.checkbox(
+        "Enable Spread Alerts",
+        value=st.session_state.alerts_enabled,
+        help="Get notified when spreads meet your criteria"
+    )
+    
+    if st.session_state.alerts_enabled:
+        st.session_state.alert_threshold_min = st.number_input(
+            "Minimum Spread % for Alert:",
+            min_value=0.0,
+            max_value=10.0,
+            value=st.session_state.alert_threshold_min,
+            step=0.1,
+            format="%.1f",
+            help="Alert when spread is at least this percentage"
+        )
+        
+        st.session_state.alert_threshold_max = st.number_input(
+            "Maximum Spread % for Alert:",
+            min_value=st.session_state.alert_threshold_min,
+            max_value=20.0,
+            value=st.session_state.alert_threshold_max,
+            step=0.1,
+            format="%.1f",
+            help="Alert when spread is at most this percentage"
+        )
+        
+        st.info(f"🎯 Alert range: {st.session_state.alert_threshold_min:.1f}% - {st.session_state.alert_threshold_max:.1f}%")
+        
+        # Alert history summary
+        if st.session_state.alert_history:
+            recent_alerts = len([a for a in st.session_state.alert_history if (datetime.now() - a['timestamp']).total_seconds() < 3600])
+            st.metric("Alerts (Last Hour)", recent_alerts)
     
     # Manual scan button
     if st.button("🔄 Manual Scan"):
@@ -460,6 +530,45 @@ with tab2:
 
 with tab3:
     st.header("👀 Followed Offers")
+    
+    # Alert History Section
+    if st.session_state.alerts_enabled and st.session_state.alert_history:
+        st.subheader("🚨 Recent Alert History")
+        
+        # Convert alerts to DataFrame for display
+        alert_data = []
+        for alert in st.session_state.alert_history[:10]:  # Show last 10 alerts
+            alert_data.append({
+                'Time': alert['timestamp'].strftime('%Y-%m-%d %H:%M:%S'),
+                'Spread %': f"{alert['spread_percentage']:.3f}%",
+                'Buy Price': f"S/ {alert['buy_price']:.4f}",
+                'Sell Price': f"S/ {alert['sell_price']:.4f}",
+                'Buy Trader': alert['buy_trader'][:15] + "..." if len(alert['buy_trader']) > 15 else alert['buy_trader'],
+                'Sell Trader': alert['sell_trader'][:15] + "..." if len(alert['sell_trader']) > 15 else alert['sell_trader']
+            })
+        
+        if alert_data:
+            alert_df = pd.DataFrame(alert_data)
+            st.dataframe(alert_df, width='stretch', hide_index=True)
+            
+            # Alert statistics
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                total_alerts = len(st.session_state.alert_history)
+                st.metric("Total Alerts", total_alerts)
+            with col2:
+                recent_alerts = len([a for a in st.session_state.alert_history if (datetime.now() - a['timestamp']).total_seconds() < 3600])
+                st.metric("Last Hour", recent_alerts)
+            with col3:
+                if st.button("🗑️ Clear Alert History", key="clear_alerts"):
+                    st.session_state.alert_history = []
+                    st.success("Alert history cleared!")
+                    st.rerun()
+        
+        st.divider()
+    elif st.session_state.alerts_enabled:
+        st.info("📢 Alerts are enabled but no alerts have been triggered yet. Adjust your threshold settings in the sidebar if needed.")
+        st.divider()
     
     if st.session_state.followed_offers:
         # Convert followed offers to DataFrame
