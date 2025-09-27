@@ -3,7 +3,6 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from datetime import datetime, timedelta
-import threading
 import time
 import json
 from binance_p2p_scanner import BinanceP2PScanner
@@ -17,35 +16,28 @@ if 'scanner' not in st.session_state:
     st.session_state.followed_offers = []
     st.session_state.last_scan_time = None
 
-def start_background_scanning():
-    """Start background scanning in a separate thread"""
-    def scan_loop():
-        while st.session_state.scanning_active:
-            try:
-                # Scan for buy and sell offers
-                buy_offers = st.session_state.scanner.get_p2p_offers('BUY')
-                sell_offers = st.session_state.scanner.get_p2p_offers('SELL')
-                
-                # Calculate spreads and find best offers
-                best_spread = st.session_state.scanner.calculate_best_spread(buy_offers, sell_offers)
-                
-                if best_spread:
-                    # Store data
-                    st.session_state.data_manager.add_spread_data(best_spread)
-                    st.session_state.last_scan_time = datetime.now()
-                
-                # Update followed offers status
-                update_followed_offers_status(buy_offers + sell_offers)
-                
-            except Exception as e:
-                st.error(f"Error during scanning: {str(e)}")
-            
-            time.sleep(20)  # Wait 20 seconds before next scan
-    
-    if not st.session_state.scanning_active:
-        st.session_state.scanning_active = True
-        thread = threading.Thread(target=scan_loop, daemon=True)
-        thread.start()
+def perform_scan():
+    """Perform a single scan and update data"""
+    try:
+        # Scan for buy and sell offers
+        buy_offers = st.session_state.scanner.get_p2p_offers('BUY')
+        sell_offers = st.session_state.scanner.get_p2p_offers('SELL')
+        
+        # Calculate spreads and find best offers
+        best_spread = st.session_state.scanner.calculate_best_spread(buy_offers, sell_offers)
+        
+        if best_spread:
+            # Store data
+            st.session_state.data_manager.add_spread_data(best_spread)
+            st.session_state.last_scan_time = datetime.now()
+        
+        # Update followed offers status
+        update_followed_offers_status(buy_offers + sell_offers)
+        
+        return True
+    except Exception as e:
+        st.error(f"Error during scanning: {str(e)}")
+        return False
 
 def update_followed_offers_status(current_offers):
     """Update the status of followed offers"""
@@ -93,41 +85,65 @@ st.title("💰 Binance P2P USDT/PEN Spread Monitor")
 with st.sidebar:
     st.header("🔧 Controls")
     
-    if st.button("▶️ Start Monitoring" if not st.session_state.scanning_active else "⏸️ Stop Monitoring"):
-        if not st.session_state.scanning_active:
-            start_background_scanning()
-            st.success("Monitoring started!")
-        else:
-            st.session_state.scanning_active = False
-            st.info("Monitoring stopped!")
+    # Auto-scanning controls
+    monitoring_interval = st.selectbox(
+        "Auto-scan interval:",
+        ["Disabled", "20 seconds", "30 seconds", "1 minute", "2 minutes"],
+        index=1 if st.session_state.scanning_active else 0
+    )
+    
+    # Update scanning state based on selection
+    st.session_state.scanning_active = monitoring_interval != "Disabled"
+    
+    # Auto-scan logic
+    if st.session_state.scanning_active:
+        # Check if it's time for next scan
+        interval_seconds = {
+            "20 seconds": 20,
+            "30 seconds": 30, 
+            "1 minute": 60,
+            "2 minutes": 120
+        }.get(monitoring_interval, 20)
+        
+        # Initialize or check last auto scan time
+        if 'last_auto_scan' not in st.session_state:
+            st.session_state.last_auto_scan = datetime.now() - timedelta(seconds=interval_seconds)
+        
+        time_since_last = (datetime.now() - st.session_state.last_auto_scan).total_seconds()
+        
+        if time_since_last >= interval_seconds:
+            with st.spinner(f"Auto-scanning... (every {monitoring_interval})"):
+                if perform_scan():
+                    st.session_state.last_auto_scan = datetime.now()
+                    st.success(f"Auto-scan completed! Next scan in {monitoring_interval}")
+            st.rerun()
     
     # Status indicators
     st.header("📊 Status")
     if st.session_state.scanning_active:
-        st.success("🟢 Monitoring Active")
+        st.success("🟢 Auto-scanning Active")
+        if 'last_auto_scan' in st.session_state:
+            time_since = (datetime.now() - st.session_state.last_auto_scan).total_seconds()
+            st.info(f"⏱️ Last auto-scan: {int(time_since)}s ago")
     else:
-        st.error("🔴 Monitoring Inactive")
+        st.info("⏸️ Auto-scanning Disabled")
     
     if st.session_state.last_scan_time:
-        st.info(f"Last scan: {st.session_state.last_scan_time.strftime('%H:%M:%S')}")
+        st.info(f"📊 Last manual scan: {st.session_state.last_scan_time.strftime('%H:%M:%S')}")
+    
+    # Data statistics
+    total_records = len(st.session_state.data_manager.spread_history)
+    if total_records > 0:
+        st.metric("Total Spreads Recorded", total_records)
     
     # Manual scan button
     if st.button("🔄 Manual Scan"):
         with st.spinner("Scanning..."):
-            try:
-                buy_offers = st.session_state.scanner.get_p2p_offers('BUY')
-                sell_offers = st.session_state.scanner.get_p2p_offers('SELL')
-                best_spread = st.session_state.scanner.calculate_best_spread(buy_offers, sell_offers)
-                
-                if best_spread:
-                    st.session_state.data_manager.add_spread_data(best_spread)
-                    st.session_state.last_scan_time = datetime.now()
-                    update_followed_offers_status(buy_offers + sell_offers)
-                    st.success("Manual scan completed!")
-                else:
-                    st.warning("No spreads found")
-            except Exception as e:
-                st.error(f"Manual scan failed: {str(e)}")
+            if perform_scan():
+                st.success("Manual scan completed!")
+            else:
+                st.warning("Scan failed or no spreads found")
+        st.rerun()
 
 # Main content tabs
 tab1, tab2, tab3, tab4 = st.tabs(["📈 Current Best Offers", "📊 Spread Analytics", "👀 Followed Offers", "🔍 Market Overview"])
@@ -147,7 +163,7 @@ with tab1:
         for _, row in df_spreads.iterrows():
             spread_data = row['spread_data']
             display_data.append({
-                'Time': row['timestamp'].strftime('%H:%M:%S'),
+                'Time': pd.to_datetime(row['timestamp']).strftime('%H:%M:%S'),
                 'Buy Price': f"S/ {spread_data['buy_offer']['price']:.4f}",
                 'Sell Price': f"S/ {spread_data['sell_offer']['price']:.4f}",
                 'Spread %': f"{spread_data['spread_percentage']:.3f}%",
@@ -162,7 +178,7 @@ with tab1:
         # Display with styling
         st.dataframe(
             df_display,
-            use_container_width=True,
+            width='stretch',
             hide_index=True
         )
         
@@ -180,14 +196,10 @@ with tab1:
                     st.write(f"[Open Sell Offer]({latest['spread_data']['sell_offer']['link']})")
             
             with col3:
-                if st.button("👀 Follow Buy Offer", key="follow_buy"):
-                    # This would need the original offer data structure
-                    st.info("Follow feature requires full offer data")
+                st.info("💡 Follow feature will be available in next update")
             
             with col4:
-                if st.button("👀 Follow Sell Offer", key="follow_sell"):
-                    # This would need the original offer data structure
-                    st.info("Follow feature requires full offer data")
+                st.info("💡 Link opens in new tab when clicked")
     else:
         st.info("No spread data available. Start monitoring to see results!")
 
@@ -215,6 +227,7 @@ with tab2:
         df_analytics = pd.DataFrame(spread_data)
         
         # Extract spread percentages and timestamps
+        df_analytics['timestamp'] = pd.to_datetime(df_analytics['timestamp'], errors='coerce')
         df_analytics['spread_pct'] = df_analytics['spread_data'].apply(lambda x: x['spread_percentage'])
         df_analytics['hour'] = df_analytics['timestamp'].dt.hour
         
@@ -230,7 +243,7 @@ with tab2:
             labels={'spread_pct': 'Spread %', 'timestamp': 'Time'}
         )
         fig_timeline.update_layout(height=400)
-        st.plotly_chart(fig_timeline, use_container_width=True)
+        st.plotly_chart(fig_timeline, width='stretch')
         
         # Hourly statistics
         col1, col2 = st.columns(2)
@@ -244,7 +257,7 @@ with tab2:
                 labels={'mean': 'Average Spread %', 'hour': 'Hour of Day'}
             )
             fig_hourly.update_layout(height=400)
-            st.plotly_chart(fig_hourly, use_container_width=True)
+            st.plotly_chart(fig_hourly, width='stretch')
         
         with col2:
             # Summary statistics
@@ -278,7 +291,7 @@ with tab3:
         display_cols = ['id', 'trader', 'type', 'Price', 'amount', 'status', 'Added', 'Last Seen']
         st.dataframe(
             followed_display[display_cols],
-            use_container_width=True,
+            width='stretch',
             hide_index=True
         )
         
@@ -363,13 +376,13 @@ with tab4:
                         st.subheader("💰 Buy Offers (Highest Prices)")
                         buy_df = pd.DataFrame(buy_data)
                         buy_df = buy_df.sort_values('Price', ascending=False)
-                        st.dataframe(buy_df.head(10), use_container_width=True, hide_index=True)
+                        st.dataframe(buy_df.head(10), width='stretch', hide_index=True)
                     
                     with col2:
                         st.subheader("💸 Sell Offers (Lowest Prices)")
                         sell_df = pd.DataFrame(sell_data)
                         sell_df = sell_df.sort_values('Price', ascending=True)
-                        st.dataframe(sell_df.head(10), use_container_width=True, hide_index=True)
+                        st.dataframe(sell_df.head(10), width='stretch', hide_index=True)
                     
                     # Market statistics
                     st.subheader("📊 Market Statistics")
@@ -388,7 +401,7 @@ with tab4:
             except Exception as e:
                 st.error(f"Failed to fetch market data: {str(e)}")
 
-# Auto-refresh option
+# Auto-refresh for monitoring mode
 if st.session_state.scanning_active:
-    time.sleep(5)  # Small delay to prevent too frequent updates
+    time.sleep(2)  # Brief delay to prevent too rapid refreshing
     st.rerun()

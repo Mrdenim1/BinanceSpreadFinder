@@ -99,7 +99,8 @@ class DataManager:
                 'mean', 'median', 'std', 'min', 'max', 'count'
             ]).round(4)
             
-            return hourly_stats.to_dict('index')
+            # Convert to dict - the agg result is a DataFrame
+            return hourly_stats.to_dict(orient='index')
             
         except Exception as e:
             print(f"Error calculating hourly statistics: {str(e)}")
@@ -180,7 +181,7 @@ class DataManager:
             print(f"Error calculating trader statistics: {str(e)}")
             return {}
     
-    def export_data_to_csv(self, filename: str = None, hours_back: int = 24) -> str:
+    def export_data_to_csv(self, filename: Optional[str] = None, hours_back: int = 24) -> str:
         """
         Export spread data to CSV file
         

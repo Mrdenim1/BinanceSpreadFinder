@@ -177,10 +177,10 @@ class BinanceP2PScanner:
         return None
     
     def filter_offers_by_criteria(self, offers: List[Dict], 
-                                min_amount: float = None, 
-                                max_amount: float = None,
-                                min_completion_rate: float = None,
-                                min_orders: int = None) -> List[Dict]:
+                                min_amount: Optional[float] = None, 
+                                max_amount: Optional[float] = None,
+                                min_completion_rate: Optional[float] = None,
+                                min_orders: Optional[int] = None) -> List[Dict]:
         """
         Filter offers based on various criteria
         
